@@ -32,7 +32,7 @@ with open('skull_count.json') as f:
 MY_TOKEN = TOKEN
 MY_GUILD_ID = discord.Object(GUILD)
 
-JAPAN_TRIP_DATE = datetime.datetime(2027, 1, 1, tzinfo=utils.TAIPEI_TZ)
+JAPAN_TRIP_DATE = datetime.datetime(2027, 1, 9, tzinfo=utils.TAIPEI_TZ)
 RESPONSE_LIST = ['誠', '大', '豪', '翔', '抹茶']
 REPLY_RATE = 0.65
 HOLIDAY_MODE = False
