@@ -14,6 +14,8 @@ STEAL_FILE = 'steal.json'
 GAMBLE_STATS_FILE = 'gamble_stats.json'
 FIXED_DEPOSIT_FILE = 'fixed_deposit.json'
 LOTTO_FILE = 'lotto.json'
+LOTTO_AUTO_FILE = 'lotto_auto.json'
+HALL_OF_FAME_FILE = 'hall_of_fame.json'
 INVENTORY_FILE = 'inventory.json'
 BUFFS_FILE = 'active_buffs.json'
 
@@ -21,14 +23,20 @@ BUFFS_FILE = 'active_buffs.json'
 FIXED_DEPOSIT_INTEREST = 0.05
 FIXED_DEPOSIT_RATIO_LIMIT = 0.3
 
+CATCHUP_MULTIPLIER = 1.25
+GAMBLE_MAX_BET = 200
+SEASON2_RANK_BONUSES = (300, 200, 200)
+SEASON2_DEFAULT_BONUS = 100
+
+# 舊版相容常數 (供舊版 Cog 未更新前使用)
 ECONOMY_SCALE_BASE = 100
 TIER_THRESHOLDS = (0.20, 0.80, 2.00)
 TIER_MULTIPLIERS = (3.0, 1.5, 1.0, 0.8)
 TIER_LABELS = ('赤貧加成', '勞工加成', '標準', '富豪減成')
 
-LOTTO_MAX_NUM = 100         
-LOTTO_PRICE = 5            
-LOTTO_TO_POT = 5          
+LOTTO_MAX_NUM = 50
+LOTTO_PRICE = 5
+LOTTO_TO_POT = 4
 LOTTO_MAX_TICKETS = 3
 
 # ========== 共用非同步鎖 ==========
@@ -62,29 +70,28 @@ def update_user_coins(user_id, amount=1):
 
     return new_balance
 
-def get_median_wealth() -> float:
+def _load_json(path: str, default):
     try:
-        with open(COIN_FILE, 'r') as f:
-            data = json.load(f)
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
-        return float(ECONOMY_SCALE_BASE)
+        return default
 
-    all_balances = list(data.values())
-    if len(all_balances) < 3:
-        return float(ECONOMY_SCALE_BASE)
+def _save_json(path: str, data) -> None:
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
-    non_zero = [b for b in all_balances if b > 0]
-    if len(non_zero) < len(all_balances) / 2:
-        if len(non_zero) < 3:
-            return float(ECONOMY_SCALE_BASE)
-        balances = sorted(non_zero)
-    else:
-        balances = sorted(all_balances)
+def get_median_wealth() -> float:
+    data = _load_json(COIN_FILE, {})
+    non_zero = sorted(b for b in data.values() if b > 0)
+    if not non_zero:
+        return 0.0
 
-    n = len(balances)
+    n = len(non_zero)
     mid = n // 2
-    median = (balances[mid - 1] + balances[mid]) / 2.0 if n % 2 == 0 else float(balances[mid])
-    return max(median, float(ECONOMY_SCALE_BASE))
+    if n % 2 == 0:
+        return (non_zero[mid - 1] + non_zero[mid]) / 2.0
+    return float(non_zero[mid])
 
 def get_wealth_tier(user_balance: int, median: float) -> int:
     ratio = user_balance / median if median > 0 else 1.0
@@ -96,12 +103,29 @@ def get_wealth_tier(user_balance: int, median: float) -> int:
         return 2
     return 3
 
+def get_reward_label(user_balance: int) -> str:
+    median = get_median_wealth()
+    if median > 0 and user_balance < median:
+        return '追趕加成'
+    return '標準'
+
 def calc_dynamic_reward(base_amount: int, user_balance: int) -> int:
     median = get_median_wealth()
-    economy_scale = max(1.0, median / ECONOMY_SCALE_BASE)
-    tier = get_wealth_tier(user_balance, median)
+    mult = CATCHUP_MULTIPLIER if (median > 0 and user_balance < median) else 1.0
     rng = random.uniform(0.8, 1.2)
-    return max(1, round(base_amount * economy_scale * TIER_MULTIPLIERS[tier] * rng))
+    return max(1, round(base_amount * mult * rng))
+
+def get_hall_of_fame() -> dict:
+    return _load_json(HALL_OF_FAME_FILE, {})
+
+def save_hall_of_fame(data: dict) -> None:
+    _save_json(HALL_OF_FAME_FILE, data)
+
+def get_lotto_auto() -> dict:
+    return _load_json(LOTTO_AUTO_FILE, {})
+
+def save_lotto_auto(data: dict) -> None:
+    _save_json(LOTTO_AUTO_FILE, data)
 
 def get_lotto_data():
     try:

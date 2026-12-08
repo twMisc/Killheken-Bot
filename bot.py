@@ -452,23 +452,13 @@ async def on_message(message):
     if message.author == client.user:
         return
 
-    # 攔截並觸發主管的凝視 Buff
-    async with utils.data_lock: # We should only lock when we're actually reading/modifying the files.
-        user_buffs = utils.get_buffs(message.author.id)
-        if user_buffs.get("emoji_curse_stacks", 0) > 0:
-            emojis_to_add = ["🤡", "👀", "👎"]
-            try:
-                await message.add_reaction(random.choice(emojis_to_add))
-            except:
-                pass
-            user_buffs["emoji_curse_stacks"] -= 1
-            utils.save_buffs(message.author.id, user_buffs)    
-    
-        if message.author.id == 424569079278338059:
-            for ej, count in SKULL_COUNT.items():
-                if ej in message.content:
-                    count = count + 1
-                    SKULL_COUNT[ej] = count
+    if message.author.id == 424569079278338059:
+        matched = [ej for ej in SKULL_COUNT if ej in message.content]
+        if matched:
+            async with utils.data_lock:
+                for ej in matched:
+                    SKULL_COUNT[ej] += 1
+                    count = SKULL_COUNT[ej]
                     with open('skull_count.json', 'w') as f:
                         json.dump(SKULL_COUNT, f)
                     await message.channel.send(f"哲誠已經{ej}了{count}次")
@@ -533,15 +523,15 @@ async def on_raw_reaction_add(payload):
 
     if DAILY_EVENT_TYPE == 'holiday':
         if emoji_clicked == "🤑":
-            base_prize = 5
+            base_prize = 120
             won = random.random() < 0.2
             choice_text = "大賭"
         elif emoji_clicked == "🎲":
-            base_prize = 2
+            base_prize = 45
             won = random.random() < 0.5
             choice_text = "小賭"
         elif emoji_clicked == "🪙":
-            base_prize = 1
+            base_prize = 20
             won = True
             choice_text = "求穩"
         else:
@@ -558,9 +548,10 @@ async def on_raw_reaction_add(payload):
                 coin_data = {}
             current_balance = coin_data.get(str(payload.user_id), 0)
             amount = utils.calc_dynamic_reward(base_prize, current_balance)
-            tier_label = utils.TIER_LABELS[utils.get_wealth_tier(current_balance, utils.get_median_wealth())]
+            tier_label = utils.get_reward_label(current_balance)
             new_balance = utils.update_user_coins(payload.user_id, amount)
             await channel.send(f"🎰 <@{payload.user_id}> 選擇了【{choice_text}】... 恭喜中獎！獲得 **{amount}** 枚折成幣！({tier_label}) (目前: {new_balance})。剩餘名額: {spots_left}")
+            client.dispatch("daily_win", payload.user_id, "holiday", choice_text, channel.id)
         else:
             new_balance = utils.update_user_coins(payload.user_id, 0)
             await channel.send(f"💨 <@{payload.user_id}> 選擇了【{choice_text}】... 沒中！一毛都沒拿到 幫QQ (目前: {new_balance})。剩餘名額: {spots_left}")
@@ -568,7 +559,7 @@ async def on_raw_reaction_add(payload):
     else:
         DAILY_CLAIMED_USERS.append(payload.user_id)
         rank = len(DAILY_CLAIMED_USERS)
-        base_rewards = [5, 3, 1]
+        base_rewards = [50, 30, 15]
         spots_left = max_users - rank
 
         try:
@@ -578,10 +569,12 @@ async def on_raw_reaction_add(payload):
             coin_data = {}
         current_balance = coin_data.get(str(payload.user_id), 0)
         amount = utils.calc_dynamic_reward(base_rewards[rank - 1], current_balance)
-        tier_label = utils.TIER_LABELS[utils.get_wealth_tier(current_balance, utils.get_median_wealth())]
+        tier_label = utils.get_reward_label(current_balance)
 
         new_balance = utils.update_user_coins(payload.user_id, amount)
         await channel.send(f"💰 <@{payload.user_id}> 第 {rank} 名下班打卡成功！獲得 **{amount}** 折成幣 ({tier_label}) (目前: {new_balance})。剩餘名額: {spots_left}")
+        if rank == 1:
+            client.dispatch("daily_win", payload.user_id, "weekday", "第 1 名", channel.id)
 
 @client.hybrid_command(name='wallet', description='查看你的折成幣數量')
 async def wallet(ctx):
@@ -594,71 +587,42 @@ async def wallet(ctx):
     balance = data.get(str(ctx.author.id), 0)
     await ctx.send(f"<@{ctx.author.id}> 你目前擁有 {balance} 枚折成幣 💰")
 
-@client.hybrid_command(name='gamble', description='賭博：輸入金額，骰出 >50 翻倍，否則歸零')
+@client.hybrid_command(name='gamble', description=f'賭博：輸入金額（上限 {utils.GAMBLE_MAX_BET} 幣），骰出 >50 翻倍，否則歸零')
 @commands.cooldown(1, 3600, commands.BucketType.user)
 @utils.with_lock
 async def gamble(ctx, amount: int):
-    buffs = utils.get_buffs(ctx.author.id)
-    if buffs.get("gamble_ban_until", 0) > utils.get_now().timestamp():
-        await ctx.send("🚫 你身上還有 `禁賭令`！目前被拒絕進入賭場。", ephemeral=True)
-        ctx.command.reset_cooldown(ctx)
-        return
-    
     if amount <= 0:
-        await ctx.send("❌ 賭注必須大於 0")
+        await ctx.send("❌ 賭注必須大於 0", ephemeral=True)
         ctx.command.reset_cooldown(ctx)
         return
-        
+
+    if amount > utils.GAMBLE_MAX_BET:
+        await ctx.send(f"❌ 單次賭注上限為 {utils.GAMBLE_MAX_BET} 幣！", ephemeral=True)
+        ctx.command.reset_cooldown(ctx)
+        return
+
     try:
         with open(utils.COIN_FILE, 'r') as f:
             data = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         data = {}
-        
+
     current_balance = data.get(str(ctx.author.id), 0)
-    
+
     if amount > current_balance:
-        await ctx.send(f"❌ 你的錢不夠！你只有 {current_balance} 枚折成幣。")
+        await ctx.send(f"❌ 你的錢不夠！你只有 {current_balance} 枚折成幣。", ephemeral=True)
         ctx.command.reset_cooldown(ctx)
         return
-        
+
     roll = random.randint(1, 100)
     if roll > 50:
         new_balance = utils.update_user_coins(ctx.author.id, amount)
         utils.update_gamble_stats(ctx.author.id, amount, True)
         await ctx.send(f"🎲 你骰出了 **{roll}**！贏了！獲得 {amount} 枚折成幣 (目前: {new_balance}) 🎉")
     else:
-        # 輸錢時：依序檢查 保險 -> SSR 被動
-        inventory = utils.get_inventory(ctx.author.id)
-        ssr_level = inventory["passives"].get("ssr_gamble_refund", 0)
-        refund_chance = 0.05 + (0.05 * ssr_level) # Lv1:10% ~ Lv5:30%
-
-        if buffs.get("gamble_insurance", 0) > 0:
-            # 消耗保險理賠 (最高 100 萬)
-            buffs["gamble_insurance"] = 0
-            utils.save_buffs(ctx.author.id, buffs)
-            refund_amount = min(amount, 1000000)
-            actual_loss = amount - refund_amount
-            new_balance = utils.update_user_coins(ctx.author.id, -actual_loss)
-            utils.update_gamble_stats(ctx.author.id, -actual_loss, False)
-            await ctx.send(f"🎲 你骰出了 **{roll}**... 但📑**賭場保險**生效了！系統理賠了 {refund_amount} 幣給你！(目前餘額: {new_balance})")
-            
-        elif ssr_level > 0 and random.random() < refund_chance:
-            # SSR 被動止損觸發
-            refund_amount = int(amount * 0.5)
-            actual_loss = amount - refund_amount
-            new_balance = utils.update_user_coins(ctx.author.id, -actual_loss)
-            utils.update_gamble_stats(ctx.author.id, -actual_loss, False)
-            await ctx.send(f"🎲 你骰出了 **{roll}**... 但🌟**【賭博止損 Lv.{ssr_level}】**發動！你幸運地要回了一半的賭資。(目前餘額: {new_balance})")
-            
-        else:
-            # 正常輸錢
-            new_balance = utils.update_user_coins(ctx.author.id, -amount)
-            utils.update_gamble_stats(ctx.author.id, -amount, False)
-            lotto_data = utils.get_lotto_data()
-            lotto_data["pot"] += amount
-            utils.save_lotto_data(lotto_data)
-            await ctx.send(f"🎲 你骰出了 **{roll}**... 輸光光 💸 (目前: {new_balance})\n*(你的 **{amount}** 幣已全數贊助至大樂透獎金池！)*")
+        new_balance = utils.update_user_coins(ctx.author.id, -amount)
+        utils.update_gamble_stats(ctx.author.id, -amount, False)
+        await ctx.send(f"🎲 你骰出了 **{roll}**... 輸光光 💸 (目前: {new_balance})")
 
 @client.hybrid_command(name='rich', description='查看折成幣富豪榜 (前 5 名)')
 async def rich(ctx):
@@ -751,7 +715,7 @@ async def hongbao(ctx):
         return
 
     base_amount = random.choices(
-        population=[1, 2, 3, 5, 8, 18],
+        population=[10, 20, 30, 50, 88, 168],
         weights=[30, 30, 20, 10, 8, 2],
         k=1
     )[0]
@@ -763,7 +727,7 @@ async def hongbao(ctx):
         coin_data = {}
     current_balance = coin_data.get(str(user_id), 0)
     amount = utils.calc_dynamic_reward(base_amount, current_balance)
-    tier_label = utils.TIER_LABELS[utils.get_wealth_tier(current_balance, utils.get_median_wealth())]
+    tier_label = utils.get_reward_label(current_balance)
 
     data["claimed_users"].append(user_id)
     with open(utils.HONGBAO_FILE, 'w') as f:
@@ -801,8 +765,8 @@ async def checkin(ctx):
     except (FileNotFoundError, json.JSONDecodeError):
         coin_data = {}
     current_balance = coin_data.get(str(user_id), 0)
-    reward = utils.calc_dynamic_reward(5, current_balance)
-    tier_label = utils.TIER_LABELS[utils.get_wealth_tier(current_balance, utils.get_median_wealth())]
+    reward = utils.calc_dynamic_reward(8, current_balance)
+    tier_label = utils.get_reward_label(current_balance)
 
     new_balance = utils.update_user_coins(user_id, reward)
     await ctx.send(f"✅ 簽到成功！<@{user_id}> 獲得 {reward} 枚折成幣！({tier_label}) (目前: {new_balance})")
@@ -853,61 +817,31 @@ async def steal(ctx, member: discord.Member):
         await ctx.send(f"❌ **{member.display_name}** 身上一毛錢都沒有，是要偷個毛？", ephemeral=True)
         return
 
-    # 讀取攻擊者的 SSR 被動 (神偷體質)
-    attacker_inv = utils.get_inventory(user_id)
-    ssr_steal_level = attacker_inv.get("passives", {}).get("ssr_steal_buff", 0)
-
     # 計算目標目前被偷成功的次數，決定成功率
     rob_success_count = steal_data["robbed_users"].count(member.id)
     current_chance = 0.5 * (0.5 ** rob_success_count)
-    
-    # 加上 SSR 被動的神偷加成 (每級 +5%)
-    current_chance += (0.05 * ssr_steal_level)
 
     is_success = random.random() < current_chance
 
-    # 計算失敗/撞盾時的賠償金 (SSR 被動減免：每級 -10%)
-    base_penalty = max(1, int(attacker_balance * 0.1))
-    reduction = 0.10 * ssr_steal_level
-    penalty = int(base_penalty * (1 - reduction))
+    # 計算失敗時的賠償金
+    penalty = max(1, int(attacker_balance * 0.1))
     penalty = min(penalty, attacker_balance)
-    
+
     if is_success:
-        # 成功偷到，但要檢查目標有沒有掛載「次數型護盾」
-        target_buffs = utils.get_buffs(member.id)
-            
-        if target_buffs.get("steal_shield_stacks", 0) > 0:
-            # 扣除護盾層數
-            target_buffs["steal_shield_stacks"] -= 1
-            utils.save_buffs(member.id, target_buffs)
-            
-            # 攻擊者被護盾彈開，免除罰金 (餘額不變)
-            new_balance = attacker_balance
-                
-            await ctx.send(f"💥 <@{ctx.author.id}> 試圖偷竊，但撞上了 {member.mention} 的 🛡️**次數型護盾**！護盾破裂 1 層，你被狠狠地彈飛了，但幸運的是沒有掉任何錢。(目前總計: {new_balance} 幣)")
-
-            # 即使被護盾擋下，依然算作使用了今日的偷竊次數
-            steal_data["claimed_users"].append(user_id)
-            with open(utils.STEAL_FILE, 'w') as f:
-                json.dump(steal_data, f)
-            return
-
-        # 正常偷竊成功
         amount = max(1, int(target_balance * 0.1))
         utils.update_user_coins(member.id, -amount)
         new_balance = utils.update_user_coins(ctx.author.id, amount)
-        
+
         steal_data["robbed_users"].append(member.id)
-        
+
         await ctx.send(f"🥷 <@{ctx.author.id}> 趁著 <@{member.id}> 不注意，偷偷摸走了 **{amount}** 枚折成幣！(目前總計: {new_balance} 幣，成功率: {current_chance:.1%})")
     else:
-        # 正常偷竊失敗
         if penalty > 0:
             utils.update_user_coins(member.id, penalty)
             new_balance = utils.update_user_coins(ctx.author.id, -penalty)
         else:
             new_balance = attacker_balance
-        
+
         await ctx.send(f"💨 <@{ctx.author.id}> 剛伸手進 <@{member.id}> 的口袋，就被對方發現了！只好尷尬地收手，並賠償了 **{penalty}** 枚折成幣... (目前總計: {new_balance} 幣，成功率: {current_chance:.1%})")
     
     # 紀錄今日已偷竊
@@ -981,134 +915,7 @@ async def gambletop(ctx):
         
     await ctx.send(embed=embed)
 
-@client.hybrid_command(name='bank', description='查看你的銀行定存狀態')
-async def bank(ctx):
-    try:
-        with open(utils.FIXED_DEPOSIT_FILE, 'r') as f:
-            bank_data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        bank_data = {}
-
-    uid_str = str(ctx.author.id)
-    user_bank = bank_data.get(uid_str)
-
-    if not user_bank or user_bank["principal"] <= 0:
-        await ctx.send("🏦 你目前在銀行沒有任何定存喔！使用 `/deposit` 來存錢領利息吧。", ephemeral=True)
-        return
-
-    principal = user_bank["principal"]
-    start_time = datetime.datetime.fromtimestamp(user_bank["start_time"], utils.TAIPEI_TZ)
-    maturity_time = start_time + datetime.timedelta(days=7)
-    now = utils.get_now()
-    
-    interest = int(principal * utils.FIXED_DEPOSIT_INTEREST)
-    
-    embed = discord.Embed(title="🏦 折成銀行 - 定存明細", color=discord.Color.blue())
-    embed.add_field(name="💰 定存本金", value=f"{principal} 幣", inline=True)
-    embed.add_field(name="📈 預計利息", value=f"{interest} 幣 (5%)", inline=True)
-    embed.add_field(name="📅 存入時間", value=start_time.strftime('%Y-%m-%d %H:%M'), inline=False)
-    embed.add_field(name="🔓 到期時間", value=maturity_time.strftime('%Y-%m-%d %H:%M'), inline=False)
-
-    if now >= maturity_time:
-        embed.description = "✅ **定存已到期！** 你可以提領了。"
-        embed.color = discord.Color.green()
-    else:
-        delta = maturity_time - now
-        days = delta.days
-        hours, remainder = divmod(delta.seconds, 3600)
-        minutes, _ = divmod(remainder, 60)
-        embed.description = f"⏳ 距離領錢還有: **{days}天 {hours}小時 {minutes}分**"
-        
-    await ctx.send(embed=embed, ephemeral=True)
-
-@client.hybrid_command(name='deposit', description='將錢存入銀行定存 (一週後領 5% 利息，上限為總資產 30%)')
-@utils.with_lock
-async def deposit(ctx, amount: int):
-    if amount <= 0:
-        await ctx.send("❌ 存入金額必須大於 0", ephemeral=True)
-        return
-
-    uid_str = str(ctx.author.id)
-
-    try:
-        with open(utils.COIN_FILE, 'r') as f:
-            coin_data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        coin_data = {}
-
-    try:
-        with open(utils.FIXED_DEPOSIT_FILE, 'r') as f:
-            bank_data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        bank_data = {}
-
-    current_balance = coin_data.get(uid_str, 0)
-    user_bank = bank_data.get(uid_str, {"principal": 0, "start_time": 0})
-
-    if user_bank["principal"] > 0:
-        maturity_time = datetime.datetime.fromtimestamp(user_bank["start_time"], utils.TAIPEI_TZ) + datetime.timedelta(days=7)
-        if utils.get_now() < maturity_time:
-            await ctx.send(f"❌ 你已經有一筆定存正在進行中，請等期滿提領後再存入更多。", ephemeral=True)
-            return
-
-    if amount > current_balance:
-        await ctx.send(f"❌ 你的錢不夠！身上只有 {current_balance} 幣。", ephemeral=True)
-        return
-
-    total_wealth = current_balance + user_bank["principal"]
-    max_deposit = int(total_wealth * utils.FIXED_DEPOSIT_RATIO_LIMIT)
-    
-    if (user_bank["principal"] + amount) > max_deposit:
-        await ctx.send(f"❌ 銀行存款上限為總資產的 30% ({max_deposit} 幣)，你目前最多只能再存 {max_deposit - user_bank['principal']} 幣。", ephemeral=True)
-        return
-
-    utils.update_user_coins(ctx.author.id, -amount)
-    bank_data[uid_str] = {
-        "principal": user_bank["principal"] + amount,
-        "start_time": utils.get_now().timestamp()
-    }
-
-    with open(utils.FIXED_DEPOSIT_FILE, 'w') as f:
-        json.dump(bank_data, f)
-
-    await ctx.send(f"🏦 成功存入 **{amount}** 幣！新一輪定存開始，預計一週後可領取利息。", ephemeral=True)
-
-@client.hybrid_command(name='withdraw', description='提領定存本金與利息 (需期滿 7 天)')
-@utils.with_lock
-async def withdraw(ctx):
-    uid_str = str(ctx.author.id)
-
-    try:
-        with open(utils.FIXED_DEPOSIT_FILE, 'r') as f:
-            bank_data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        await ctx.send("❌ 你在銀行沒有存款。", ephemeral=True)
-        return
-
-    user_bank = bank_data.get(uid_str)
-    if not user_bank or user_bank["principal"] <= 0:
-        await ctx.send("❌ 你在銀行沒有存款。", ephemeral=True)
-        return
-
-    maturity_time = datetime.datetime.fromtimestamp(user_bank["start_time"], utils.TAIPEI_TZ) + datetime.timedelta(days=7)
-    if utils.get_now() < maturity_time:
-        delta = maturity_time - utils.get_now()
-        await ctx.send(f"⏳ 定存尚未到期！還需等待 {delta.days}天 {delta.seconds // 3600}小時。", ephemeral=True)
-        return
-
-    principal = user_bank["principal"]
-    interest = int(principal * utils.FIXED_DEPOSIT_INTEREST)
-    total = principal + interest
-
-    new_balance = utils.update_user_coins(ctx.author.id, total)
-
-    bank_data[uid_str] = {"principal": 0, "start_time": 0}
-    with open(utils.FIXED_DEPOSIT_FILE, 'w') as f:
-        json.dump(bank_data, f)
-
-    await ctx.send(f"💰 恭喜！你領回了本金 {principal} 幣以及利息 {interest} 幣，共計 **{total}** 幣！(目前身上: {new_balance})", ephemeral=True)
-
-@client.hybrid_command(name='lotto', description=f'購買大樂透彩券！從 1~{utils.LOTTO_MAX_NUM} 選一個數字 (每張 {utils.LOTTO_PRICE} 幣)')
+@client.hybrid_command(name='lotto', description=f'購買大樂透彩券！從 1~{utils.LOTTO_MAX_NUM} 選一個數字 (每張 {utils.LOTTO_PRICE} 幣，{utils.LOTTO_TO_POT} 幣進入獎金池、{utils.LOTTO_PRICE - utils.LOTTO_TO_POT} 幣回收銷毀)')
 @utils.with_lock
 async def lotto(ctx, number: int):
     if number < 1 or number > utils.LOTTO_MAX_NUM:
@@ -1133,9 +940,7 @@ async def lotto(ctx, number: int):
     if uid_str not in lotto_data["tickets"]:
         lotto_data["tickets"][uid_str] = []
 
-    buffs = utils.get_buffs(ctx.author.id)
-    today_str = utils.get_now().strftime('%Y-%m-%d')
-    max_tickets = utils.LOTTO_MAX_TICKETS + (3 if buffs.get("lotto_boost_date") == today_str else 0)        
+    max_tickets = utils.LOTTO_MAX_TICKETS
     if len(lotto_data["tickets"][uid_str]) >= max_tickets:
         await ctx.send(f"❌ 你今天已經買了 {max_tickets} 張彩券了，留點機會給別人吧！", ephemeral=True)
         return
@@ -1161,6 +966,9 @@ async def daily_lotto_draw():
     lotto_data = utils.get_lotto_data()
     pot = lotto_data["pot"]
     tickets = lotto_data["tickets"]
+
+    if not tickets:
+        return
     
     winning_number = random.randint(1, utils.LOTTO_MAX_NUM)
     
@@ -1174,6 +982,7 @@ async def daily_lotto_draw():
             
     if winners:
         prize_per_person = pot // len(winners)
+        remainder = pot - prize_per_person * len(winners)
         winner_mentions = ", ".join([f"<@{uid}>" for uid in winners])
         
         for uid in winners:
@@ -1181,7 +990,7 @@ async def daily_lotto_draw():
             
         await channel.send(f"🎉 **開獎號碼是：【 {winning_number} 】！** 🎉\n恭喜 {winner_mentions} 猜中號碼！每人分得 **{prize_per_person}** 幣，一夜暴富啦！")
         
-        lotto_data["pot"] = 0
+        lotto_data["pot"] = remainder
     else:
         await channel.send(f"💥 **開獎號碼是：【 {winning_number} 】！** 💥\n很遺憾，今天**沒有任何人**猜中！\n💸 這 **{pot}** 幣將全數滾入明天的獎金池，請大家明天繼續努力！")
     
