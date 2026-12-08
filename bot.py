@@ -173,7 +173,23 @@ async def send_daily_message():
     
     is_weekday = utils.get_now().weekday() < 5
     channel = client.get_channel(461180385972322306)
+    if channel is None:
+        return
     today_holiday = get_today_holiday()
+
+    sponsor_line = ""
+    async with utils.data_lock:
+        try:
+            with open('sponsor.json', 'r', encoding='utf-8') as f:
+                sponsor_data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            sponsor_data = {}
+        if isinstance(sponsor_data, dict) and sponsor_data.get("user_id") and sponsor_data.get("text"):
+            sponsor_line = f"\n📢 本日由 <@{sponsor_data['user_id']}> 贊助播出：「{sponsor_data['text']}」"
+            with open('sponsor.json', 'w', encoding='utf-8') as f:
+                json.dump({}, f)
+
+    safe_mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
     
     if HOLIDAY_MODE or today_holiday or not is_weekday:
         DAILY_EVENT_TYPE = 'holiday'
@@ -184,7 +200,8 @@ async def send_daily_message():
             f"請點擊下方反應選擇你的命運：\n"
             f"🤑 **大賭** (20% 中獎，動態獎勵，80% 摃龜)\n"
             f"🎲 **小賭** (50% 中獎，動態獎勵，50% 摃龜)\n"
-            f"🪙 **求穩** (保底動態獎勵)"
+            f"🪙 **求穩** (保底動態獎勵){sponsor_line}",
+            allowed_mentions=safe_mentions,
         )
         DAILY_MESSAGE_ID = msg.id
         DAILY_CLAIMED_USERS.clear()
@@ -197,7 +214,10 @@ async def send_daily_message():
         DAILY_EVENT_TYPE = 'weekday'
         DAILY_CLAIMED_USERS.clear()
 
-        msg = await channel.send("大家下班 <:camperlol:1401871423332421632> (前 3 名按反應，依序領動態折成幣獎勵！)")
+        msg = await channel.send(
+            f"大家下班 <:camperlol:1401871423332421632> (前 3 名按反應，依序領動態折成幣獎勵！){sponsor_line}",
+            allowed_mentions=safe_mentions,
+        )
         DAILY_MESSAGE_ID = msg.id
 
 def save_dinner_candidates(candidates_list):
