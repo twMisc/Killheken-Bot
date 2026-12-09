@@ -9,16 +9,11 @@ import utils
 
 
 def _load_json(path: str, default):
-    try:
-        with open(path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return default
+    return utils._load_json(path, default)
 
 
 def _save_json(path: str, data) -> None:
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    utils._save_json(path, data)
 
 
 class SeasonCog(commands.Cog):
@@ -113,13 +108,20 @@ class SeasonCog(commands.Cog):
     @utils.with_lock
     async def start_season2(self, ctx: commands.Context, confirm: bool = False):
         hof = utils.get_hall_of_fame()
-        already_done = "season_1" in hof
+        s1 = hof.get("season_1")
+        is_resuming = isinstance(s1, dict) and s1.get("completed") is False and bool(s1.get("rankings"))
+        already_done = isinstance(s1, dict) and not is_resuming
 
         if confirm and already_done:
             await ctx.send("❌ `hall_of_fame.json` 已存在 `season_1` 紀錄，禁止重複執行貨幣改革！")
             return
 
-        entries, s1_total_supply = self._compute_s1_migration()
+        if is_resuming:
+            entries = s1["rankings"]
+            s1_total_supply = s1.get("total_supply", sum(e["s1_total"] for e in entries))
+        else:
+            entries, s1_total_supply = self._compute_s1_migration()
+
         if not entries:
             await ctx.send("❌ 目前沒有任何玩家金幣紀錄，無法執行改革。")
             return
@@ -143,17 +145,36 @@ class SeasonCog(commands.Cog):
                 value=f"{sum(e['s2_bonus'] for e in entries):,} 新折成幣",
                 inline=True,
             )
-            footer = "⚠️ 注意：season_1 已存在於名人堂中。" if already_done else "確認無誤後請執行 /start_season2 confirm:True"
+            if already_done:
+                footer = "⚠️ 注意：season_1 已存在於名人堂中。"
+            elif is_resuming:
+                footer = "⚠️ 偵測到上次中斷的遷移快照，執行 /start_season2 confirm:True 將從快照安全續跑完成。"
+            else:
+                footer = "確認無誤後請執行 /start_season2 confirm:True"
             embed.set_footer(text=footer)
             await ctx.send(embed=embed)
             return
 
-        hof["season_1"] = {
-            "archived_at": utils.get_now().isoformat(),
-            "total_supply": s1_total_supply,
-            "rankings": entries,
-        }
-        utils.save_hall_of_fame(hof)
+        if not is_resuming:
+            backup_snapshot = {
+                "backed_up_at": utils.get_now().isoformat(),
+                "files": {
+                    utils.COIN_FILE: _load_json(utils.COIN_FILE, {}),
+                    utils.FIXED_DEPOSIT_FILE: _load_json(utils.FIXED_DEPOSIT_FILE, {}),
+                    utils.LOTTO_FILE: utils.get_lotto_data(),
+                    utils.GAMBLE_STATS_FILE: _load_json(utils.GAMBLE_STATS_FILE, {}),
+                    utils.BUFFS_FILE: _load_json(utils.BUFFS_FILE, {}),
+                },
+            }
+            _save_json(utils.SEASON1_BACKUP_FILE, backup_snapshot)
+
+            hof["season_1"] = {
+                "archived_at": utils.get_now().isoformat(),
+                "total_supply": s1_total_supply,
+                "rankings": entries,
+                "completed": False,
+            }
+            utils.save_hall_of_fame(hof)
 
         new_coins = {entry["user_id"]: entry["s2_bonus"] for entry in entries}
         _save_json(utils.COIN_FILE, new_coins)
@@ -162,9 +183,14 @@ class SeasonCog(commands.Cog):
         _save_json(utils.GAMBLE_STATS_FILE, {})
         _save_json(utils.BUFFS_FILE, {})
 
+        hof["season_1"]["completed"] = True
+        hof["season_1"]["completed_at"] = utils.get_now().isoformat()
+        utils.save_hall_of_fame(hof)
+
+        resume_note = "（從上次中斷的快照續跑完成）" if is_resuming else ""
         await ctx.send(
-            f"✅ **Season 2「新折成幣」貨幣改革已完成！**\n"
-            f"• 已將 Season 1（總計 `{s1_total_supply:,}` 舊幣）封存至 `{utils.HALL_OF_FAME_FILE}`。\n"
+            f"✅ **Season 2「新折成幣」貨幣改革已完成！**{resume_note}\n"
+            f"• 已備份原始 S1 資料至 `{utils.SEASON1_BACKUP_FILE}`，並封存名人堂（總計 `{s1_total_supply:,}` 舊幣）至 `{utils.HALL_OF_FAME_FILE}`。\n"
             f"• 已重設 `{utils.COIN_FILE}` 並發放共 `{sum(new_coins.values()):,}` 新折成幣。\n"
             f"• 已清空定存、樂透獎池、賭博統計與舊版 Buff 狀態。"
         )

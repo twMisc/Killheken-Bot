@@ -967,10 +967,15 @@ async def daily_lotto_draw():
     pot = lotto_data["pot"]
     tickets = lotto_data["tickets"]
 
-    if not tickets:
+    if not any(tickets.values()):
         return
-    
-    winning_number = random.randint(1, utils.LOTTO_MAX_NUM)
+
+    max_ticket_num = max(
+        (num for nums in tickets.values() for num in nums if isinstance(num, int)),
+        default=0,
+    )
+    draw_max = max(utils.LOTTO_MAX_NUM, 100) if max_ticket_num > utils.LOTTO_MAX_NUM else utils.LOTTO_MAX_NUM
+    winning_number = random.randint(1, draw_max)
     
     await channel.send(f"🎰 **【每日大樂透開獎】** 🎰\n緊張刺激的時刻來了！今晚的 Jackpot 總獎金高達 **{pot}** 折成幣！\n*正在抽出幸運號碼...*")
     await asyncio.sleep(3) # 製造懸念

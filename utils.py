@@ -1,8 +1,10 @@
 import json
 import asyncio
 import datetime
+import os
 import random
 import functools
+import tempfile
 
 # ========== 常數與檔案路徑 ==========
 TAIPEI_TZ = datetime.timezone(datetime.timedelta(hours=8))
@@ -16,6 +18,7 @@ FIXED_DEPOSIT_FILE = 'fixed_deposit.json'
 LOTTO_FILE = 'lotto.json'
 LOTTO_AUTO_FILE = 'lotto_auto.json'
 HALL_OF_FAME_FILE = 'hall_of_fame.json'
+SEASON1_BACKUP_FILE = 'season1_backup.json'
 INVENTORY_FILE = 'inventory.json'
 BUFFS_FILE = 'active_buffs.json'
 
@@ -78,8 +81,18 @@ def _load_json(path: str, default):
         return default
 
 def _save_json(path: str, data) -> None:
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    dir_path = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=dir_path)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 def get_median_wealth() -> float:
     data = _load_json(COIN_FILE, {})
@@ -138,8 +151,7 @@ def get_lotto_data():
         return {"pot": 0, "tickets": {}}
 
 def save_lotto_data(data):
-    with open(LOTTO_FILE, 'w') as f:
-        json.dump(data, f)
+    _save_json(LOTTO_FILE, data)
 
 def update_gamble_stats(user_id, amount, is_win):
     try:
