@@ -49,6 +49,20 @@ def _list_announcement_files(base_dir: Optional[Path] = None) -> list[Path]:
     return files
 
 
+def _parse_channel_id(raw: Optional[str]) -> Optional[int]:
+    """解析頻道 ID 字串（支援純數字或 <#id> 提及格式），無效時回傳 None。"""
+    if raw is None or not raw.strip():
+        return DEFAULT_CHANNEL_ID
+    cleaned = raw.strip()
+    if cleaned.startswith("<#") and cleaned.endswith(">"):
+        cleaned = cleaned[2:-1].strip()
+    if cleaned.isdigit():
+        val = int(cleaned)
+        if val > 0:
+            return val
+    return None
+
+
 class AnnounceCog(commands.Cog):
     """管理員 DM 秘密公告系統：讀取 gitignored 的 announcements/ 本地文字檔"""
 
@@ -58,8 +72,14 @@ class AnnounceCog(commands.Cog):
     async def file_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
+        if interaction.guild is not None:
+            return []
+        if not await self.bot.is_owner(interaction.user):
+            return []
         choices = []
         for path in _list_announcement_files():
+            if len(path.name) > 100:
+                continue
             if current.lower() in path.name.lower():
                 choices.append(app_commands.Choice(name=path.name, value=path.name))
         return choices[:25]
@@ -79,7 +99,7 @@ class AnnounceCog(commands.Cog):
         for path in files:
             try:
                 text = path.read_text(encoding='utf-8').strip()
-            except OSError as e:
+            except (OSError, UnicodeDecodeError) as e:
                 lines.append(f"• `{path.name}` (讀取失敗: {e})")
                 continue
             first_line = text.splitlines()[0] if text else "(空檔案)"
@@ -104,7 +124,12 @@ class AnnounceCog(commands.Cog):
             await ctx.send(f"❌ 找不到合法的公告檔案 `{filename}`（僅支援 `{ANNOUNCE_DIR}/` 內的 `.txt`/`.md`）。")
             return
 
-        content = target.read_text(encoding='utf-8').strip()
+        try:
+            content = target.read_text(encoding='utf-8').strip()
+        except (OSError, UnicodeDecodeError) as e:
+            await ctx.send(f"❌ 讀取檔案 `{target.name}` 失敗：{e}")
+            return
+
         if not content:
             await ctx.send(f"⚠️ 檔案 `{target.name}` 內容為空。")
             return
@@ -128,14 +153,19 @@ class AnnounceCog(commands.Cog):
         self,
         ctx: commands.Context,
         filename: str,
-        channel_id: Optional[int] = None,
+        channel_id: Optional[str] = None,
     ):
         target = _resolve_file(filename)
         if target is None:
             await ctx.send(f"❌ 找不到合法的公告檔案 `{filename}`（僅支援 `{ANNOUNCE_DIR}/` 內的 `.txt`/`.md`）。")
             return
 
-        content = target.read_text(encoding='utf-8').strip()
+        try:
+            content = target.read_text(encoding='utf-8').strip()
+        except (OSError, UnicodeDecodeError) as e:
+            await ctx.send(f"❌ 讀取檔案 `{target.name}` 失敗：{e}")
+            return
+
         if not content:
             await ctx.send(f"❌ 檔案 `{target.name}` 內容為空，已取消發送。")
             return
@@ -146,7 +176,13 @@ class AnnounceCog(commands.Cog):
             )
             return
 
-        dest_id = channel_id or DEFAULT_CHANNEL_ID
+        dest_id = _parse_channel_id(channel_id)
+        if dest_id is None:
+            await ctx.send(f"❌ 無效的頻道 ID：`{channel_id}`，請輸入純數字頻道 ID。")
+            return
+
+        await ctx.defer()
+
         channel = self.bot.get_channel(dest_id)
         if channel is None:
             try:
@@ -155,7 +191,16 @@ class AnnounceCog(commands.Cog):
                 await ctx.send(f"❌ 找不到或無法存取目標頻道 `{dest_id}`：{e}")
                 return
 
-        sent_msg = await channel.send(content)
+        if not isinstance(channel, discord.abc.Messageable):
+            await ctx.send(f"❌ 目標頻道 `{dest_id}` 無法發送文字訊息。")
+            return
+
+        try:
+            sent_msg = await channel.send(content)
+        except (discord.Forbidden, discord.HTTPException) as e:
+            await ctx.send(f"❌ 發送至 <#{dest_id}> 失敗：{e}")
+            return
+
         await ctx.send(f"✅ 已將 `{target.name}` 發送至 <#{dest_id}>！\n連結：{sent_msg.jump_url}")
 
 
