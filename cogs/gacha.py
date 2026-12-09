@@ -19,6 +19,12 @@ RARITY_RATES = (
     ("R", 0.67),
 )
 
+RARITY_COLORS = {
+    "SSR": discord.Color.gold(),
+    "SR": discord.Color.purple(),
+    "R": discord.Color.blue(),
+}
+
 P_CARDS = {
     "SSR": ["p_101", "p_102"],
     "SR": ["p_201", "p_202"],
@@ -67,6 +73,15 @@ def _get_user_state(data: dict, user_id: int, today_str: str) -> dict:
 
 def _display_name(card_code: str) -> str:
     return ITEM_NAMES.get(card_code, f"🔒 [{card_code}]")
+
+
+def _get_user_balance(user_id: int) -> int:
+    try:
+        with open(utils.COIN_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            return int(data.get(str(user_id), 0))
+    except (FileNotFoundError, json.JSONDecodeError, ValueError, TypeError):
+        return 0
 
 
 class GachaCog(commands.Cog):
@@ -125,7 +140,7 @@ class GachaCog(commands.Cog):
                 )
                 return
 
-            current_balance = utils.update_user_coins(user_id, 0)
+            current_balance = _get_user_balance(user_id)
             if current_balance < GACHA_PRICE:
                 await ctx.send(
                     f"❌ 餘額不足！單抽需要 {GACHA_PRICE} 新折成幣（目前餘額: {current_balance} 幣，免費抽卡券: {user_state['tickets']} 張）。",
@@ -149,11 +164,7 @@ class GachaCog(commands.Cog):
         rarity_icon = {"SSR": "✨", "SR": "⭐", "R": "⚪"}[rarity]
         new_badge = " 🆕 **NEW!**" if is_new else f" (累計 x{prev_count + 1})"
         cost_text = "🎟️ 免費抽卡券 x1" if used_ticket else f"💰 {paid_cost} 新折成幣"
-        color = {
-            "SSR": discord.Color.gold(),
-            "SR": discord.Color.purple(),
-            "R": discord.Color.blue(),
-        }[rarity]
+        color = RARITY_COLORS[rarity]
 
         embed = discord.Embed(
             title="🎰 折成梗圖轉蛋機",
@@ -195,7 +206,7 @@ class GachaCog(commands.Cog):
     @commands.hybrid_command(name='album', description='查看梗圖收集圖鑑，或指定已解鎖卡片在頻道公開炫耀！')
     @app_commands.autocomplete(card=album_autocomplete)
     @utils.with_lock
-    async def album(self, ctx: commands.Context, card: Optional[str] = None):
+    async def album(self, ctx: commands.Context, *, card: Optional[str] = None):
         user_id = ctx.author.id
         inventory = utils.get_inventory(user_id)
         passives = inventory.get("passives", {})
@@ -217,7 +228,7 @@ class GachaCog(commands.Cog):
             embed = discord.Embed(
                 title=f"🖼️ {_display_name(matched_code)}",
                 description=f"擁有者: {ctx.author.mention} | 稀有度: **{rarity}** | 累計抽中: **x{count}**",
-                color=discord.Color.gold() if rarity == "SSR" else discord.Color.blue(),
+                color=RARITY_COLORS[rarity],
             )
             image_path = f"images/{matched_code}.webp"
             if os.path.exists(image_path):
