@@ -217,12 +217,19 @@ async def on_presence_update(before, after):
 
 @client.event
 async def setup_hook():
-    """啟動時載入所有的 Cogs"""
-    try:
-        await client.load_extension("cogs.gacha")
-        print("Gacha Cog loaded successfully.")
-    except Exception as e:
-        print(f"Failed to load Gacha Cog or it doesn't exist yet: {e}")
+    """啟動時自動載入 cogs/ 目錄下的所有 Cogs"""
+    cogs_dir = Path(__file__).resolve().parent / "cogs"
+    if not cogs_dir.exists():
+        return
+    for cog_path in sorted(cogs_dir.glob("*.py")):
+        if cog_path.name.startswith("_"):
+            continue
+        ext_name = f"cogs.{cog_path.stem}"
+        try:
+            await client.load_extension(ext_name)
+            print(f"{ext_name} loaded successfully.")
+        except Exception as e:
+            print(f"Failed to load {ext_name}: {e}")
 
 @client.event
 async def on_ready():
