@@ -11,6 +11,8 @@ MAX_NAME_LEN = 50
 MAX_CAT_LEN = 30
 MAX_URL_LEN = 500
 EMBED_FIELD_LIMIT = 1024
+EMBED_MAX_FIELDS = 25
+EMBED_TOTAL_LIMIT = 5500
 
 
 def _load_links() -> dict:
@@ -48,6 +50,58 @@ def _chunk_lines(lines: list[str], limit: int = EMBED_FIELD_LIMIT) -> list[str]:
     return chunks
 
 
+def _format_link_line(name: str, url: str) -> str:
+    safe_name = name.replace("[", "［").replace("]", "］")
+    safe_url = url.replace("(", "%28").replace(")", "%29").replace("<", "%3C").replace(">", "%3E")
+    return f"• [{safe_name}](<{safe_url}>)"
+
+
+def _build_link_embeds(links: dict) -> list[discord.Embed]:
+    grouped: dict[str, list[str]] = {}
+    for name, info in links.items():
+        cat = (info or {}).get("category", "其他")
+        url = (info or {}).get("url", "")
+        grouped.setdefault(cat, []).append(_format_link_line(name, url))
+
+    base_title = "🇯🇵 日本行實用連結"
+    base_desc = f"共收錄 **{len(links)}** 個連結（可使用 `/japan add` 新增或更新）"
+
+    def _new_embed() -> tuple[discord.Embed, int, int]:
+        emb = discord.Embed(
+            title=base_title,
+            description=base_desc,
+            color=discord.Color.red(),
+        )
+        chars = len(base_title) + len(base_desc) + 64
+        return emb, chars, 0
+
+    embeds: list[discord.Embed] = []
+    embed, current_chars, field_count = _new_embed()
+
+    for cat, lines in grouped.items():
+        for idx, chunk in enumerate(_chunk_lines(lines, limit=EMBED_FIELD_LIMIT)):
+            field_name = cat if idx == 0 else f"{cat} (續)"
+            added_chars = len(field_name) + len(chunk)
+            if field_count >= EMBED_MAX_FIELDS or (
+                field_count > 0 and current_chars + added_chars > EMBED_TOTAL_LIMIT
+            ):
+                embeds.append(embed)
+                embed, current_chars, field_count = _new_embed()
+            embed.add_field(name=field_name, value=chunk, inline=False)
+            current_chars += added_chars
+            field_count += 1
+
+    embeds.append(embed)
+
+    if len(embeds) > 1:
+        total_pages = len(embeds)
+        for page_idx, emb in enumerate(embeds, start=1):
+            emb.title = f"{base_title} ({page_idx}/{total_pages})"
+            emb.set_footer(text=f"第 {page_idx} / {total_pages} 頁")
+
+    return embeds
+
+
 class JapanLinksCog(commands.Cog):
     """日本行實用連結：所有成員皆可新增、更新與移除（資料存於本機 JSON）"""
 
@@ -73,28 +127,8 @@ class JapanLinksCog(commands.Cog):
             await ctx.send("🇯🇵 目前還沒有日本行連結喔！使用 `/japan add` 來新增第一個吧。")
             return
 
-        grouped: dict[str, list[str]] = {}
-        for name, info in links.items():
-            cat = (info or {}).get("category", "其他")
-            url = (info or {}).get("url", "")
-            safe_name = name.replace("[", "［").replace("]", "］")
-            grouped.setdefault(cat, []).append(f"• [{safe_name}]({url})")
-
-        embed = discord.Embed(
-            title="🇯🇵 日本行實用連結",
-            description=f"共收錄 **{len(links)}** 個連結（可使用 `/japan add` 新增或更新）",
-            color=discord.Color.red(),
-        )
-        field_count = 0
-        for cat, lines in grouped.items():
-            for idx, chunk in enumerate(_chunk_lines(lines)):
-                if field_count >= 25:
-                    break
-                field_name = cat if idx == 0 else f"{cat} (續)"
-                embed.add_field(name=field_name, value=chunk, inline=False)
-                field_count += 1
-
-        await ctx.send(embed=embed)
+        for embed in _build_link_embeds(links):
+            await ctx.send(embed=embed)
 
     @japan.command(name='add', description='新增或更新一個日本行實用連結')
     @utils.with_lock
