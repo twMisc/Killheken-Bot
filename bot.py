@@ -173,7 +173,23 @@ async def send_daily_message():
     
     is_weekday = utils.get_now().weekday() < 5
     channel = client.get_channel(461180385972322306)
+    if channel is None:
+        return
     today_holiday = get_today_holiday()
+
+    sponsor_line = ""
+    sponsor_used = False
+    async with utils.data_lock:
+        try:
+            with open('sponsor.json', 'r', encoding='utf-8') as f:
+                sponsor_data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            sponsor_data = {}
+        if isinstance(sponsor_data, dict) and sponsor_data.get("user_id") and sponsor_data.get("text"):
+            sponsor_line = f"\n📢 本日由 <@{sponsor_data['user_id']}> 贊助播出：「{sponsor_data['text']}」"
+            sponsor_used = True
+
+    safe_mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
     
     if HOLIDAY_MODE or today_holiday or not is_weekday:
         DAILY_EVENT_TYPE = 'holiday'
@@ -184,7 +200,8 @@ async def send_daily_message():
             f"請點擊下方反應選擇你的命運：\n"
             f"🤑 **大賭** (20% 中獎，動態獎勵，80% 摃龜)\n"
             f"🎲 **小賭** (50% 中獎，動態獎勵，50% 摃龜)\n"
-            f"🪙 **求穩** (保底動態獎勵)"
+            f"🪙 **求穩** (保底動態獎勵){sponsor_line}",
+            allowed_mentions=safe_mentions,
         )
         DAILY_MESSAGE_ID = msg.id
         DAILY_CLAIMED_USERS.clear()
@@ -197,8 +214,16 @@ async def send_daily_message():
         DAILY_EVENT_TYPE = 'weekday'
         DAILY_CLAIMED_USERS.clear()
 
-        msg = await channel.send("大家下班 <:camperlol:1401871423332421632> (前 3 名按反應，依序領動態折成幣獎勵！)")
+        msg = await channel.send(
+            f"大家下班 <:camperlol:1401871423332421632> (前 3 名按反應，依序領動態折成幣獎勵！){sponsor_line}",
+            allowed_mentions=safe_mentions,
+        )
         DAILY_MESSAGE_ID = msg.id
+
+    if sponsor_used:
+        async with utils.data_lock:
+            with open('sponsor.json', 'w', encoding='utf-8') as f:
+                json.dump({}, f)
 
 def save_dinner_candidates(candidates_list):
     with open('dinner_candidates.json', 'w') as file:
@@ -240,10 +265,24 @@ async def on_ready():
         daily_lotto_draw.start()
     if not daily_japan_reminder.is_running():
         daily_japan_reminder.start()
+    status_text = "我是帥哥誠"
+    async with utils.data_lock:
+        try:
+            with open('bot_status.json', 'r', encoding='utf-8') as f:
+                status_data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            status_data = {}
+        if isinstance(status_data, dict) and status_data.get("text"):
+            if status_data.get("expires_at", 0) > utils.get_now().timestamp():
+                status_text = status_data["text"]
+            else:
+                with open('bot_status.json', 'w', encoding='utf-8') as f:
+                    json.dump({}, f)
+
     await client.change_presence(status=discord.Status.online,
                                  activity=discord.Activity(
                                      type=discord.ActivityType.playing,
-                                     name="我是帥哥誠"))
+                                     name=status_text))
 
 @client.hybrid_command(name='whatdinner', description='問帥哥誠晚餐吃啥的開關')
 async def whatdinner(ctx):
