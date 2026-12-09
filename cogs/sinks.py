@@ -32,7 +32,11 @@ def _save_json(path: str, data) -> None:
 
 def _charge_user(user_id: int, cost: int) -> tuple[bool, int]:
     """檢查餘額並在足夠時扣款，回傳 (是否成功, 扣款後或目前餘額)。"""
-    current_balance = utils.update_user_coins(user_id, 0)
+    coins = _load_json(utils.COIN_FILE, {})
+    try:
+        current_balance = int(coins.get(str(user_id), 0))
+    except (ValueError, TypeError):
+        current_balance = 0
     if current_balance < cost:
         return False, current_balance
     new_balance = utils.update_user_coins(user_id, -cost)
@@ -93,7 +97,8 @@ class SocialSinksCog(commands.Cog):
         )
         await ctx.send(
             f"📢 **贊助預約成功！**（銷毀 {SPONSOR_PRICE} 幣，剩餘 {balance} 幣）\n"
-            f"下一次 18:00 下班打卡/抽獎將由 {ctx.author.mention} 贊助播出：\n「{clean_text}」"
+            f"下一次 18:00 下班打卡/抽獎將由 {ctx.author.mention} 贊助播出：\n「{clean_text}」",
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[ctx.author]),
         )
 
     @commands.hybrid_command(name='botstatus', description=f'花費 {BOTSTATUS_PRICE} 幣租用機器人「正在玩」狀態 24 小時')
@@ -137,7 +142,8 @@ class SocialSinksCog(commands.Cog):
         await self._set_playing_status(clean_text)
         await ctx.send(
             f"🎮 **狀態租用成功！**（銷毀 {BOTSTATUS_PRICE} 幣，剩餘 {balance} 幣）\n"
-            f"{ctx.author.mention} 已將機器人狀態改為：**正在玩 {clean_text}**（持續 24 小時）"
+            f"{ctx.author.mention} 已將機器人狀態改為：**正在玩 {clean_text}**（持續 24 小時）",
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[ctx.author]),
         )
 
     @commands.hybrid_command(name='title', description=f'花費 {TITLE_PRICE} 幣購買或更換個人自訂稱號')
@@ -161,7 +167,8 @@ class SocialSinksCog(commands.Cog):
         _save_json(TITLES_FILE, titles)
         await ctx.send(
             f"🏷️ **稱號設定成功！**（銷毀 {TITLE_PRICE} 幣，剩餘 {balance} 幣）\n"
-            f"{ctx.author.mention} 獲得了專屬稱號：**【{clean_text}】**"
+            f"{ctx.author.mention} 獲得了專屬稱號：**【{clean_text}】**",
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[ctx.author]),
         )
 
     @commands.hybrid_command(name='titles', description='查看伺服器所有人的自訂稱號')
@@ -200,18 +207,6 @@ class SocialSinksCog(commands.Cog):
     @status_expiry_loop.before_loop
     async def before_status_expiry_loop(self):
         await self.bot.wait_until_ready()
-        now_ts = utils.get_now().timestamp()
-        restore_text = None
-        async with utils.data_lock:
-            current = _load_json(BOT_STATUS_FILE, {})
-            if isinstance(current, dict) and current.get("text"):
-                if current.get("expires_at", 0) > now_ts:
-                    restore_text = current["text"]
-                else:
-                    _save_json(BOT_STATUS_FILE, {})
-
-        if restore_text:
-            await self._set_playing_status(restore_text)
 
 
 async def setup(bot: commands.Bot):

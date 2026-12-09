@@ -178,6 +178,7 @@ async def send_daily_message():
     today_holiday = get_today_holiday()
 
     sponsor_line = ""
+    sponsor_used = False
     async with utils.data_lock:
         try:
             with open('sponsor.json', 'r', encoding='utf-8') as f:
@@ -186,8 +187,7 @@ async def send_daily_message():
             sponsor_data = {}
         if isinstance(sponsor_data, dict) and sponsor_data.get("user_id") and sponsor_data.get("text"):
             sponsor_line = f"\n📢 本日由 <@{sponsor_data['user_id']}> 贊助播出：「{sponsor_data['text']}」"
-            with open('sponsor.json', 'w', encoding='utf-8') as f:
-                json.dump({}, f)
+            sponsor_used = True
 
     safe_mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
     
@@ -219,6 +219,11 @@ async def send_daily_message():
             allowed_mentions=safe_mentions,
         )
         DAILY_MESSAGE_ID = msg.id
+
+    if sponsor_used:
+        async with utils.data_lock:
+            with open('sponsor.json', 'w', encoding='utf-8') as f:
+                json.dump({}, f)
 
 def save_dinner_candidates(candidates_list):
     with open('dinner_candidates.json', 'w') as file:
@@ -253,10 +258,24 @@ async def on_ready():
         daily_lotto_draw.start()
     if not daily_japan_reminder.is_running():
         daily_japan_reminder.start()
+    status_text = "我是帥哥誠"
+    async with utils.data_lock:
+        try:
+            with open('bot_status.json', 'r', encoding='utf-8') as f:
+                status_data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            status_data = {}
+        if isinstance(status_data, dict) and status_data.get("text"):
+            if status_data.get("expires_at", 0) > utils.get_now().timestamp():
+                status_text = status_data["text"]
+            else:
+                with open('bot_status.json', 'w', encoding='utf-8') as f:
+                    json.dump({}, f)
+
     await client.change_presence(status=discord.Status.online,
                                  activity=discord.Activity(
                                      type=discord.ActivityType.playing,
-                                     name="我是帥哥誠"))
+                                     name=status_text))
 
 @client.hybrid_command(name='whatdinner', description='問帥哥誠晚餐吃啥的開關')
 async def whatdinner(ctx):
