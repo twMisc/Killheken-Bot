@@ -3,3 +3,4 @@ guild
 *_id
 *.json
 .*
+announcements/
