@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from typing import Optional
 
 import discord
 from discord import app_commands
@@ -7,6 +9,9 @@ from discord.ext import commands
 import utils
 
 JAPAN_LINKS_FILE = 'japan_links.json'
+SCHEDULE_IMAGE_DIR = Path("images")
+SCHEDULE_IMAGE_STEM = "japan_schedule"
+SCHEDULE_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 MAX_NAME_LEN = 50
 MAX_CAT_LEN = 30
 MAX_URL_LEN = 500
@@ -27,6 +32,24 @@ def _load_links() -> dict:
 def _save_links(data: dict) -> None:
     with open(JAPAN_LINKS_FILE, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def _find_schedule_image(base_dir: Optional[Path] = None) -> Optional[Path]:
+    """尋找 images/japan_schedule.{png,jpg,jpeg,webp}（支援大小寫副檔名）。"""
+    target_dir = base_dir or SCHEDULE_IMAGE_DIR
+    for ext in SCHEDULE_IMAGE_SUFFIXES:
+        candidate = target_dir / f"{SCHEDULE_IMAGE_STEM}{ext}"
+        if candidate.is_file():
+            return candidate
+    if target_dir.is_dir():
+        for path in sorted(target_dir.iterdir()):
+            if (
+                path.is_file()
+                and path.stem.lower() == SCHEDULE_IMAGE_STEM
+                and path.suffix.lower() in SCHEDULE_IMAGE_SUFFIXES
+            ):
+                return path
+    return None
 
 
 def _chunk_lines(lines: list[str], limit: int = EMBED_FIELD_LIMIT) -> list[str]:
@@ -189,6 +212,28 @@ class JapanLinksCog(commands.Cog):
         _save_links(links)
         cat = (removed or {}).get("category", "其他")
         await ctx.send(f"🗑️ 已移除連結：**[{cat}] {clean_name}**")
+
+    @japan.command(name='schedule', description='查看日本行旅遊行程表圖片')
+    async def japan_schedule(self, ctx: commands.Context):
+        image_path = _find_schedule_image()
+        if image_path is None:
+            await ctx.send(
+                f"❌ 找不到日本行程表圖片！請確認伺服器已放置 `{SCHEDULE_IMAGE_DIR}/{SCHEDULE_IMAGE_STEM}.png`（或 `.jpg`/`.webp`）。",
+                ephemeral=True,
+            )
+            return
+
+        await ctx.defer()
+        file = discord.File(str(image_path), filename=image_path.name)
+        embed = discord.Embed(
+            title="🗓️ 日本行旅遊行程表",
+            color=discord.Color.red(),
+        )
+        embed.set_image(url=f"attachment://{image_path.name}")
+        try:
+            await ctx.send(embed=embed, file=file)
+        except discord.HTTPException as e:
+            await ctx.send(f"❌ 行程表圖片傳送失敗（可能超過 Discord 檔案大小上限）：{e}", ephemeral=True)
 
 
 async def setup(bot: commands.Bot):
